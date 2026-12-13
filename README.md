@@ -8,7 +8,7 @@ power-ups, and settle the stakes with a dare at the end.
 
 ```bash
 npm install
-npm run dev        # serves on your LAN too — open the "Network" URL on your phone
+npm start          # (or npm run dev) serves on your LAN too — open the "Network" URL on your phone
 npm run build      # static build in dist/ (works from any host or sub-folder)
 ```
 
