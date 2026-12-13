@@ -2,9 +2,9 @@
 // "me" is whoever gives the order, "you" is whoever has to do it.
 
 export const HEAT_LEVELS = [
-  { id: 'flirty', icon: '😘', label: 'Flirty', blurb: 'Kisses, whispers, slow touches.' },
-  { id: 'spicy', icon: '🌶️', label: 'Spicy', blurb: 'Clothes start coming off.' },
-  { id: 'wild', icon: '🔥', label: 'Wild', blurb: 'No more holding back.' },
+  { id: 'flirty', label: 'Flirty', blurb: 'Kisses, whispers, slow hands.' },
+  { id: 'spicy', label: 'Spicy', blurb: 'Clothes start coming off.' },
+  { id: 'wild', label: 'Wild', blurb: 'Nothing held back.' },
 ]
 
 const LEVEL_IDS = HEAT_LEVELS.map((l) => l.id)
@@ -132,16 +132,15 @@ export function shuffled(list) {
 
 /**
  * A heat card for whoever performs this round. Starts one notch below the chosen heat and
- * climbs to it as the match goes on. `used` (a Set) avoids repeats within a match.
+ * climbs to it as the match goes on. Returns { raw, text }; keep `raw` in `used` to avoid repeats.
  */
-export function pickHeatCard(heatId, roundsPlayed, otherName, used) {
+export function pickHeatCard(heatId, roundsPlayed, otherName, used = []) {
   const max = Math.max(0, LEVEL_IDS.indexOf(heatId))
   const tier = Math.max(0, Math.min(max, max - 1 + Math.floor(roundsPlayed / 2)))
   const pool = HEAT_CARDS[LEVEL_IDS[tier]]
-  const fresh = pool.filter((c) => !used?.has(c))
-  const card = pick(fresh.length ? fresh : pool)
-  used?.add(card)
-  return fill(card, { other: otherName })
+  const fresh = pool.filter((c) => !used.includes(c))
+  const raw = pick(fresh.length ? fresh : pool)
+  return { raw, text: fill(raw, { other: otherName }) }
 }
 
 export const dareIdeas = (heatId) => shuffled(DARES[heatId] ?? DARES.spicy)

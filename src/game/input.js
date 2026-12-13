@@ -1,6 +1,8 @@
-// Two-player input: a floating joystick per half of the screen, a dash button per player
-// (a second finger tapped on your half also dashes), plus keyboard for desktop.
-//   Player 1: WASD + Space / F        Player 2: arrow keys + Enter / L
+// Touch + keyboard input.
+//  shared (one phone): each player gets half the screen and their own dash button.
+//  solo (own phone):   the whole screen is your joystick; one dash button.
+// A second finger tapped on your area also dashes.
+// Keyboard: Player 1 WASD + Space/F, Player 2 arrows + Enter/L (solo: either set).
 
 const DEAD_ZONE = 0.12
 
@@ -17,8 +19,9 @@ const KEYS = [
 
 const makeStick = () => ({ id: null, ox: 0, oy: 0, vx: 0, vy: 0 })
 
-/** Which player's half of the screen a point belongs to. */
-export function seatAt(view, x, y) {
+/** Which player a touch belongs to. */
+function seatAt(view, x, y) {
+  if (view.solo) return view.me
   return view.layout === 'portrait' ? (y >= view.h / 2 ? 0 : 1) : x < view.w / 2 ? 0 : 1
 }
 
@@ -45,12 +48,11 @@ export function createInput(el, getView) {
       /* not all pointers can be captured */
     }
 
-    for (let i = 0; i < 2; i++) {
-      const b = view.buttons[i]
+    for (const b of view.buttons) {
       if (Math.hypot(x - b.x, y - b.y) < b.r * 1.35) {
-        dashQueued[i] = true
-        pressed[i] = true
-        pointers.set(e.pointerId, { player: i, kind: 'button' })
+        dashQueued[b.player] = true
+        pressed[b.player] = true
+        pointers.set(e.pointerId, { player: b.player, kind: 'button' })
         return
       }
     }
@@ -58,8 +60,7 @@ export function createInput(el, getView) {
     const player = seatAt(view, x, y)
     const st = sticks[player]
     if (st.id !== null) {
-      // Second finger on your half: dash.
-      dashQueued[player] = true
+      dashQueued[player] = true // second finger: dash
       pointers.set(e.pointerId, { player, kind: 'tap' })
       return
     }
@@ -82,7 +83,7 @@ export function createInput(el, getView) {
     let dy = y - st.oy
     const d = Math.hypot(dx, dy)
     if (d > max) {
-      // The stick follows the finger, so you never run out of room.
+      // The stick follows your finger, so you never run out of room.
       st.ox = x - (dx / d) * max
       st.oy = y - (dy / d) * max
       dx = (dx / d) * max
@@ -105,15 +106,23 @@ export function createInput(el, getView) {
     }
   }
 
-  function onKeyDown(e) {
+  function keyOwner(code) {
     for (let i = 0; i < 2; i++) {
       const k = KEYS[i]
-      const all = [...k.up, ...k.down, ...k.left, ...k.right, ...k.dash]
-      if (!all.includes(e.code)) continue
-      e.preventDefault()
-      if (k.dash.includes(e.code) && !e.repeat) dashQueued[i] = true
-      keys.add(e.code)
+      if ([...k.up, ...k.down, ...k.left, ...k.right, ...k.dash].includes(code)) return i
     }
+    return -1
+  }
+
+  function onKeyDown(e) {
+    if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select')) return
+    const i = keyOwner(e.code)
+    if (i < 0) return
+    e.preventDefault()
+    const view = getView()
+    const player = view?.solo ? view.me : i
+    if (KEYS[i].dash.includes(e.code) && !e.repeat) dashQueued[player] = true
+    keys.add(e.code)
   }
   const onKeyUp = (e) => keys.delete(e.code)
   const onBlur = () => keys.clear()
@@ -131,16 +140,22 @@ export function createInput(el, getView) {
   document.addEventListener('gesturestart', stopGesture)
 
   const held = (codes) => codes.some((c) => keys.has(c))
+  const axis = (k) => ({
+    x: (held(k.right) ? 1 : 0) - (held(k.left) ? 1 : 0),
+    y: (held(k.down) ? 1 : 0) - (held(k.up) ? 1 : 0),
+  })
 
   return {
     sticks,
     pressed,
-    /** Current inputs for both players; consumes queued dashes. */
+    /**
+     * Inputs for both players in world space; consumes queued dashes.
+     * In solo mode only the local player's slot is filled; a flipped view is turned back.
+     */
     read() {
-      return [0, 1].map((i) => {
-        const k = KEYS[i]
-        let x = (held(k.right) ? 1 : 0) - (held(k.left) ? 1 : 0)
-        let y = (held(k.down) ? 1 : 0) - (held(k.up) ? 1 : 0)
+      const view = getView()
+      const out = [0, 1].map((i) => {
+        let { x, y } = view?.solo ? { x: 0, y: 0 } : axis(KEYS[i])
         const st = sticks[i]
         if (st.id !== null && Math.hypot(st.vx, st.vy) > DEAD_ZONE) {
           x += st.vx
@@ -150,6 +165,19 @@ export function createInput(el, getView) {
         dashQueued[i] = false
         return { x, y, dash }
       })
+      if (view?.solo) {
+        const me = out[view.me]
+        for (const k of KEYS) {
+          const a = axis(k)
+          me.x += a.x
+          me.y += a.y
+        }
+        if (view.flip) {
+          me.x = -me.x
+          me.y = -me.y
+        }
+      }
+      return out
     },
     destroy() {
       el.removeEventListener('pointerdown', onDown)

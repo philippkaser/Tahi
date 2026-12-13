@@ -1,60 +1,91 @@
 import { useEffect, useState } from 'react'
 import AgeGate from './components/AgeGate.jsx'
-import Setup from './components/Setup.jsx'
-import Match from './components/Match.jsx'
-import Dare from './components/Dare.jsx'
-import { usePersistent, enterFullscreen } from './hooks.js'
-import { DEFAULT_SETTINGS, displayNames, roles } from './settings.js'
+import Home from './components/Home.jsx'
+import Online from './components/Online.jsx'
+import Session from './components/Session.jsx'
+import { usePersistent } from './hooks.js'
+import { useLocalGame } from './useGame.js'
+import { COLORS, cleanName } from './session.js'
+import { Room, savedRoom } from './net/room.js'
 import { setSoundEnabled, unlockAudio } from './game/audio.js'
+
+// Reconnect to a room this tab was already in (e.g. after a reload). Done once, at load.
+const saved = savedRoom()
+const bootRoom = saved ? Room.resume(saved) : null
+const inviteCode = (new URLSearchParams(window.location.search).get('join') || '')
+  .toUpperCase()
+  .replace(/[^A-Z0-9]/g, '')
+  .slice(0, 4)
+
+function clearInvite() {
+  if (!window.location.search) return
+  const u = new URL(window.location.href)
+  u.search = ''
+  window.history.replaceState(null, '', u.href)
+}
 
 export default function App() {
   const [adult, setAdult] = usePersistent('tahi.adult', false)
-  const [settings, setSettings] = usePersistent('tahi.settings', DEFAULT_SETTINGS)
-  const [screen, setScreen] = useState('setup') // setup | match | dare
-  const [matchId, setMatchId] = useState(0)
-  const [winner, setWinner] = useState(null)
+  const [profile, setProfile] = usePersistent('tahi.profile', { name: '', color: COLORS[0] })
+  const [prefs, setPrefs] = usePersistent('tahi.prefs', { sound: true, vibration: true })
+  const [route, setRoute] = useState(() => (bootRoom ? { page: 'online', room: bootRoom } : { page: 'home' }))
+  const [notice, setNotice] = useState(null)
 
-  useEffect(() => setSoundEnabled(settings.sound), [settings.sound])
+  useEffect(() => setSoundEnabled(prefs.sound), [prefs.sound])
+  useEffect(() => {
+    // Mobile browsers only allow sound after a tap; any tap will do.
+    window.addEventListener('pointerdown', unlockAudio)
+    return () => window.removeEventListener('pointerdown', unlockAudio)
+  }, [])
 
-  const names = displayNames(settings.names)
-
-  const startMatch = () => {
-    unlockAudio() // must happen inside the tap
-    enterFullscreen()
-    setMatchId((n) => n + 1)
-    setScreen('match')
+  const goHome = (message = null) => {
+    setNotice(message)
+    setRoute({ page: 'home' })
   }
+  const named = { ...profile, name: cleanName(profile.name, '') }
 
   if (!adult) return <AgeGate onAccept={() => setAdult(true)} />
 
-  if (screen === 'match') {
+  if (route.page === 'online') {
     return (
-      <Match
-        key={matchId}
-        settings={settings}
-        names={names}
-        onQuit={() => setScreen('setup')}
-        onFinish={(w) => {
-          setWinner(w)
-          setScreen('dare')
-        }}
+      <Online
+        room={route.room}
+        profile={named}
+        setProfile={setProfile}
+        prefs={prefs}
+        setPrefs={setPrefs}
+        onExit={goHome}
       />
     )
   }
-
-  if (screen === 'dare' && winner !== null) {
-    const { commander, performer } = roles(settings.rule, winner)
-    return (
-      <Dare
-        settings={settings}
-        names={names}
-        commander={commander}
-        performer={performer}
-        onRematch={startMatch}
-        onMenu={() => setScreen('setup')}
-      />
-    )
+  if (route.page === 'local') {
+    return <LocalGame profile={named} prefs={prefs} setPrefs={setPrefs} onExit={() => goHome()} />
   }
+  return (
+    <Home
+      profile={profile}
+      setProfile={setProfile}
+      inviteCode={inviteCode}
+      notice={notice}
+      onCreate={() => {
+        clearInvite()
+        setNotice(null)
+        setRoute({ page: 'online', room: Room.create() })
+      }}
+      onJoin={(code) => {
+        clearInvite()
+        setNotice(null)
+        setRoute({ page: 'online', room: Room.join(code) })
+      }}
+      onLocal={() => {
+        setNotice(null)
+        setRoute({ page: 'local' })
+      }}
+    />
+  )
+}
 
-  return <Setup settings={settings} onChange={setSettings} onStart={startMatch} />
+function LocalGame({ profile, prefs, setPrefs, onExit }) {
+  const game = useLocalGame(profile)
+  return <Session game={game} room={null} prefs={prefs} setPrefs={setPrefs} onLeave={onExit} />
 }

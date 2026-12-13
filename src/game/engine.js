@@ -1,5 +1,7 @@
-// Pure game simulation: no DOM, no React. One round of sumo in a shrinking ring.
-// World units: the arena starts with a radius of 300, centred on (0, 0). +y is screen-down.
+// Pure game simulation: no DOM, no React, no visuals. One round of sumo in a shrinking ring.
+// World units: the ring starts with a radius of 300, centred on (0, 0). +y is "down".
+// Visual effects are produced elsewhere (fx.js) from the events this emits, so a second
+// phone can reproduce them from the same event stream.
 import { POWERUPS, POWERUP_KINDS } from './powerups.js'
 
 export const ARENA_R = 300
@@ -17,9 +19,9 @@ const SHRINK_DELAY = 10
 const SHRINK_RATE = 7
 const COUNTDOWN = 3
 const RESTITUTION = 0.95
-const MAX_PARTICLES = 360
 
 const NO_INPUT = { x: 0, y: 0, dash: false }
+const EFFECTS = ['rush', 'heavy', 'shield', 'tipsy', 'cuffs']
 const rand = (a, b) => a + Math.random() * (b - a)
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
 const pick = (list) => list[Math.floor(Math.random() * list.length)]
@@ -42,12 +44,11 @@ function makePlayer(id, x, y) {
     out: false,
     hitFlash: 0,
     blush: 0,
-    effects: { rush: 0, thicc: 0, shield: 0, tipsy: 0, cuffs: 0 },
-    trail: [],
+    effects: Object.fromEntries(EFFECTS.map((k) => [k, 0])),
   }
 }
 
-/** Player 1 (id 0) sits at the bottom (portrait) or left (landscape). */
+/** Player 1 (id 0) starts at the bottom (portrait) or on the left (landscape). */
 export function createRound({ layout = 'portrait', heat = 0.3 } = {}) {
   const d = 150
   const players =
@@ -58,7 +59,6 @@ export function createRound({ layout = 'portrait', heat = 0.3 } = {}) {
     phase: 'countdown', // countdown → fight → over
     countdown: COUNTDOWN,
     lastCount: COUNTDOWN + 1,
-    time: 0, // total (slow-mo aware) time, for animation
     t: 0, // fight time
     arenaR: ARENA_R,
     heat,
@@ -67,14 +67,10 @@ export function createRound({ layout = 'portrait', heat = 0.3 } = {}) {
     players,
     powerups: [],
     spawnT: rand(2, 3.5),
-    particles: [],
-    rings: [],
-    labels: [],
-    shake: 0,
     slowmo: 0,
     winner: null, // 0 | 1 | 'draw'
     overT: 0,
-    events: [], // drained by the caller (sound, haptics)
+    events: [], // drained by the caller
   }
 }
 
@@ -82,8 +78,6 @@ export function createRound({ layout = 'portrait', heat = 0.3 } = {}) {
 export function step(s, inputs, rawDt) {
   const dt = s.slowmo > 0 ? rawDt * 0.35 : rawDt
   s.slowmo = Math.max(0, s.slowmo - rawDt)
-  s.time += dt
-  s.shake = Math.max(0, s.shake - rawDt * 40)
 
   // Heartbeat speeds up with the match's heat and as the ring closes in.
   const squeeze = 1 - (s.arenaR - MIN_ARENA_R) / (ARENA_R - MIN_ARENA_R)
@@ -118,17 +112,17 @@ export function step(s, inputs, rawDt) {
   collide(s, a, b)
   checkEdges(s)
   updatePowerups(s, dt)
-  updateFx(s, dt)
+  updateBlush(s, dt)
   if (s.phase === 'fight') checkRoundEnd(s)
 }
 
 function updatePlayer(s, p, inp, dt) {
   const e = p.effects
-  for (const k in e) if (e[k] > 0) e[k] = Math.max(0, e[k] - dt)
+  for (const k of EFFECTS) if (e[k] > 0) e[k] = Math.max(0, e[k] - dt)
   p.dashCd = Math.max(0, p.dashCd - dt)
   p.dashT = Math.max(0, p.dashT - dt)
   p.hitFlash = Math.max(0, p.hitFlash - dt * 3)
-  const targetR = PLAYER_R * (e.thicc > 0 ? 1.45 : 1)
+  const targetR = PLAYER_R * (e.heavy > 0 ? 1.45 : 1)
   p.r += (targetR - p.r) * Math.min(1, dt * 10)
 
   if (p.falling > 0) {
@@ -139,7 +133,6 @@ function updatePlayer(s, p, inp, dt) {
     p.x += p.vx * dt
     p.y += p.vy * dt
     if (p.falling >= FALL_TIME) p.out = true
-    pushTrail(p)
     return
   }
 
@@ -155,7 +148,7 @@ function updatePlayer(s, p, inp, dt) {
     iy = -iy
   }
 
-  const accel = ACCEL * (e.rush > 0 ? 1.6 : 1) * (e.cuffs > 0 ? 0.5 : 1) * (e.thicc > 0 ? 0.92 : 1)
+  const accel = ACCEL * (e.rush > 0 ? 1.6 : 1) * (e.cuffs > 0 ? 0.5 : 1) * (e.heavy > 0 ? 0.92 : 1)
   p.vx += ix * accel * dt
   p.vy += iy * accel * dt
   const damp = Math.exp(-DAMPING * dt)
@@ -177,46 +170,15 @@ function updatePlayer(s, p, inp, dt) {
       p.vy += p.fy * imp
       p.dashCd = DASH_COOLDOWN
       p.dashT = DASH_TIME
-      s.events.push({ type: 'dash', player: p.id })
-      for (let i = 0; i < 10; i++) {
-        addParticle(s, {
-          x: p.x - p.fx * p.r,
-          y: p.y - p.fy * p.r,
-          vx: -p.fx * rand(80, 260) + rand(-90, 90),
-          vy: -p.fy * rand(80, 260) + rand(-90, 90),
-          life: rand(0.25, 0.5),
-          kind: 'spark',
-          color: '#ffe3f0',
-          size: rand(2, 4),
-        })
-      }
+      s.events.push({ type: 'dash', player: p.id, x: p.x, y: p.y, fx: p.fx, fy: p.fy, r: p.r })
     }
   }
 
   p.x += p.vx * dt
   p.y += p.vy * dt
-
-  if (e.rush > 0 && Math.random() < dt * 45) {
-    addParticle(s, {
-      x: p.x + rand(-p.r, p.r) * 0.6,
-      y: p.y + rand(-p.r, p.r) * 0.6,
-      vx: -p.vx * 0.3 + rand(-30, 30),
-      vy: -p.vy * 0.3 + rand(-30, 30),
-      life: rand(0.3, 0.55),
-      kind: 'spark',
-      color: pick(['#ff7a3d', '#ffb13d', '#ff3d6a']),
-      size: rand(3, 6),
-    })
-  }
-  pushTrail(p)
 }
 
-function pushTrail(p) {
-  p.trail.push(p.x, p.y)
-  if (p.trail.length > 20) p.trail.splice(0, 2)
-}
-
-const massOf = (p) => (p.effects.thicc > 0 ? 2.2 : 1) * (p.effects.shield > 0 ? 5 : 1)
+const massOf = (p) => (p.effects.heavy > 0 ? 2.2 : 1) * (p.effects.shield > 0 ? 5 : 1)
 
 function collide(s, a, b) {
   if (a.falling > 0 || b.falling > 0) return
@@ -264,27 +226,8 @@ function collide(s, a, b) {
 
   if (vrel > 70) {
     const power = clamp(vrel / 900, 0, 1)
-    const cx = a.x + nx * a.r
-    const cy = a.y + ny * a.r
-    s.events.push({ type: 'bump', power })
-    s.shake = Math.max(s.shake, 3 + power * 10)
     a.hitFlash = b.hitFlash = 0.4 + power * 0.6
-    const n = 3 + Math.round(power * 10)
-    for (let i = 0; i < n; i++) {
-      const ang = Math.atan2(ny, nx) + Math.PI / 2 + rand(-0.9, 0.9) + (i % 2 ? Math.PI : 0)
-      const sp = rand(60, 200) * (0.6 + power)
-      addParticle(s, {
-        x: cx,
-        y: cy,
-        vx: Math.cos(ang) * sp,
-        vy: Math.sin(ang) * sp,
-        life: rand(0.5, 0.9),
-        kind: i % 3 === 0 ? 'spark' : 'heart',
-        color: pick(['#ff3d7f', '#ff7aa8', '#ffd1e1', '#c03dff']),
-        size: rand(5, 9),
-        spin: rand(-3, 3),
-      })
-    }
+    s.events.push({ type: 'bump', x: a.x + nx * a.r, y: a.y + ny * a.r, nx, ny, power })
   }
 }
 
@@ -293,24 +236,9 @@ function checkEdges(s) {
     if (p.falling > 0) continue
     if (Math.hypot(p.x, p.y) > s.arenaR) {
       p.falling = 1e-4
-      p.fellAt = s.time
-      s.events.push({ type: 'fall', player: p.id })
+      p.fellAt = s.t + s.overT
       if (s.phase === 'fight') s.slowmo = 0.7
-      s.shake = 16
-      for (let i = 0; i < 16; i++) {
-        const ang = rand(0, Math.PI * 2)
-        const sp = rand(60, 220)
-        addParticle(s, {
-          x: p.x,
-          y: p.y,
-          vx: Math.cos(ang) * sp,
-          vy: Math.sin(ang) * sp,
-          life: rand(0.4, 0.8),
-          kind: 'spark',
-          color: '#ffffff',
-          size: rand(2, 4),
-        })
-      }
+      s.events.push({ type: 'fall', player: p.id, x: p.x, y: p.y })
     }
   }
 }
@@ -327,25 +255,8 @@ function checkRoundEnd(s) {
   } else {
     s.winner = a.out ? 1 : 0
   }
-  s.events.push({ type: 'roundOver', winner: s.winner })
-  if (s.winner !== 'draw') {
-    const w = s.players[s.winner]
-    for (let i = 0; i < 28; i++) {
-      const ang = rand(0, Math.PI * 2)
-      const sp = rand(80, 260)
-      addParticle(s, {
-        x: w.x,
-        y: w.y,
-        vx: Math.cos(ang) * sp,
-        vy: Math.sin(ang) * sp - 40,
-        life: rand(0.8, 1.6),
-        kind: 'heart',
-        color: pick(['#ff3d7f', '#ff7aa8', '#ffd1e1', '#ffcf70']),
-        size: rand(6, 12),
-        spin: rand(-3, 3),
-      })
-    }
-  }
+  const w = s.winner === 'draw' ? null : s.players[s.winner]
+  s.events.push({ type: 'roundOver', winner: s.winner, x: w?.x ?? 0, y: w?.y ?? 0 })
 }
 
 function spawnPowerups(s, dt) {
@@ -377,7 +288,7 @@ function updatePowerups(s, dt) {
     pu.age += dt
     pu.life -= dt
     if (pu.life <= 0 || Math.hypot(pu.x, pu.y) > s.arenaR - 8) {
-      puff(s, pu.x, pu.y, POWERUPS[pu.kind].color, 8)
+      s.events.push({ type: 'expire', kind: pu.kind, x: pu.x, y: pu.y })
       s.powerups.splice(i, 1)
       continue
     }
@@ -395,9 +306,7 @@ function updatePowerups(s, dt) {
 
 function applyPowerup(s, p, o, pu) {
   const def = POWERUPS[pu.kind]
-  s.events.push({ type: 'pickup', kind: pu.kind, player: p.id })
-  s.rings.push({ x: pu.x, y: pu.y, r: POWERUP_R, maxR: 90, life: 0.45, max: 0.45, color: def.color, width: 4 })
-  puff(s, pu.x, pu.y, def.color, 12)
+  const target = def.target === 'self' ? p : o
 
   if (pu.kind === 'kiss') {
     const dx = o.x - p.x
@@ -405,102 +314,132 @@ function applyPowerup(s, p, o, pu) {
     const d = Math.hypot(dx, dy) || 1
     const strength =
       (760 * clamp(1.2 - d / 450, 0.45, 1) * (o.effects.shield > 0 ? 0.35 : 1)) /
-      (o.effects.thicc > 0 ? 1.6 : 1)
+      (o.effects.heavy > 0 ? 1.6 : 1)
     o.vx += (dx / d) * strength
     o.vy += (dy / d) * strength
     o.hitFlash = 1
-    s.shake = 12
-    s.rings.push({ x: p.x, y: p.y, r: p.r, maxR: 460, life: 0.6, max: 0.6, color: def.color, width: 10 })
-    for (let i = 0; i < 26; i++) {
-      const ang = (i / 26) * Math.PI * 2
-      const sp = rand(220, 360)
-      addParticle(s, {
-        x: p.x,
-        y: p.y,
-        vx: Math.cos(ang) * sp,
-        vy: Math.sin(ang) * sp,
-        life: rand(0.5, 0.8),
-        kind: 'heart',
-        color: pick(['#ff2d6f', '#ff7aa8', '#ffd1e1']),
-        size: rand(7, 11),
-        spin: rand(-2, 2),
-      })
-    }
-    addLabel(s, p, def.name + '!')
-    return
-  }
-
-  if (def.target === 'self') {
-    p.effects[pu.kind] = def.dur
-    addLabel(s, p, def.name + '!')
   } else {
-    o.effects[pu.kind] = def.dur
-    addLabel(s, o, def.name + '!')
+    target.effects[pu.kind] = def.dur
   }
+  s.events.push({
+    type: 'pickup',
+    kind: pu.kind,
+    player: p.id,
+    target: def.target === 'self' ? p.id : o.id,
+    x: pu.x,
+    y: pu.y,
+    px: p.x,
+    py: p.y,
+    tx: target.x,
+    ty: target.y - target.r,
+  })
 }
 
-function addLabel(s, p, text) {
-  s.labels.push({ x: p.x, y: p.y - p.r - 18, text, owner: p.id, life: 1.3, max: 1.3 })
-}
-
-function puff(s, x, y, color, n) {
-  for (let i = 0; i < n; i++) {
-    const ang = rand(0, Math.PI * 2)
-    const sp = rand(40, 150)
-    addParticle(s, {
-      x,
-      y,
-      vx: Math.cos(ang) * sp,
-      vy: Math.sin(ang) * sp,
-      life: rand(0.3, 0.6),
-      kind: 'spark',
-      color,
-      size: rand(2, 5),
-    })
-  }
-}
-
-function addParticle(s, p) {
-  p.max = p.life
-  p.rot = p.rot ?? rand(-0.4, 0.4)
-  p.spin = p.spin ?? 0
-  s.particles.push(p)
-  if (s.particles.length > MAX_PARTICLES) s.particles.shift()
-}
-
-function updateFx(s, dt) {
-  for (let i = s.particles.length - 1; i >= 0; i--) {
-    const q = s.particles[i]
-    q.life -= dt
-    if (q.life <= 0) {
-      s.particles.splice(i, 1)
-      continue
-    }
-    const damp = Math.exp(-2.2 * dt)
-    q.vx *= damp
-    q.vy *= damp
-    if (q.kind === 'heart') q.vy -= 40 * dt // hearts float up a little
-    q.x += q.vx * dt
-    q.y += q.vy * dt
-    q.rot += q.spin * dt
-  }
-  for (let i = s.rings.length - 1; i >= 0; i--) {
-    const r = s.rings[i]
-    r.life -= dt
-    if (r.life <= 0) s.rings.splice(i, 1)
-    else r.r += ((r.maxR - r.r) * dt) / Math.max(0.05, r.life)
-  }
-  for (let i = s.labels.length - 1; i >= 0; i--) {
-    const l = s.labels[i]
-    l.life -= dt
-    l.y -= 26 * dt
-    if (l.life <= 0) s.labels.splice(i, 1)
-  }
-  // Blush when the two get close (or just got hit).
+/** Blush when the two get close (or just got hit). */
+function updateBlush(s, dt) {
   const [a, b] = s.players
   const close = Math.hypot(a.x - b.x, a.y - b.y) < a.r + b.r + 45 ? 1 : 0
   for (const p of s.players) {
     const target = Math.max(close, p.hitFlash)
     p.blush += (target - p.blush) * Math.min(1, dt * 4)
+  }
+}
+
+// ---------- network snapshots (host → guest) ----------
+const PHASES = ['countdown', 'fight', 'over']
+const q1 = (v) => Math.round(v * 10) / 10
+const q2 = (v) => Math.round(v * 100) / 100
+
+/** Compact copy of what a guest needs to draw the round. */
+export function encodeSnapshot(s) {
+  return {
+    ph: PHASES.indexOf(s.phase),
+    cd: q2(s.countdown),
+    t: q2(s.t),
+    ar: q1(s.arenaR),
+    bpm: q1(s.bpm),
+    bt: q2(s.beat),
+    h: q2(s.heat),
+    w: s.winner,
+    ot: q2(s.overT),
+    p: s.players.map((p) => [
+      q1(p.x),
+      q1(p.y),
+      q1(p.r),
+      q2(p.fx),
+      q2(p.fy),
+      q2(p.dashCd),
+      q2(p.dashT),
+      q2(p.falling),
+      p.out ? 1 : 0,
+      q2(p.hitFlash),
+      q2(p.blush),
+      ...EFFECTS.map((k) => q1(p.effects[k])),
+    ]),
+    u: s.powerups.map((u) => [POWERUP_KINDS.indexOf(u.kind), q1(u.x), q1(u.y), q2(u.age), q2(u.life)]),
+  }
+}
+
+export function decodeSnapshot(d) {
+  return {
+    phase: PHASES[d.ph] ?? 'countdown',
+    countdown: d.cd,
+    t: d.t,
+    arenaR: d.ar,
+    bpm: d.bpm,
+    beat: d.bt,
+    heat: d.h,
+    winner: d.w,
+    overT: d.ot,
+    players: d.p.map((a, id) => ({
+      id,
+      x: a[0],
+      y: a[1],
+      r: a[2],
+      fx: a[3],
+      fy: a[4],
+      dashCd: a[5],
+      dashT: a[6],
+      falling: a[7],
+      out: !!a[8],
+      hitFlash: a[9],
+      blush: a[10],
+      effects: Object.fromEntries(EFFECTS.map((k, i) => [k, a[11 + i]])),
+    })),
+    powerups: d.u.map((a) => ({ kind: POWERUP_KINDS[a[0]], x: a[1], y: a[2], age: a[3], life: a[4] })),
+  }
+}
+
+const lerp = (a, b, k) => a + (b - a) * k
+
+/** Blend two decoded snapshots for smooth motion between network updates. */
+export function blendSnapshots(a, b, k) {
+  if (k <= 0) return a
+  if (k >= 1) return b
+  return {
+    ...b,
+    arenaR: lerp(a.arenaR, b.arenaR, k),
+    players: b.players.map((pb, i) => {
+      const pa = a.players[i]
+      const fx = lerp(pa.fx, pb.fx, k)
+      const fy = lerp(pa.fy, pb.fy, k)
+      const n = Math.hypot(fx, fy) || 1
+      return {
+        ...pb,
+        x: lerp(pa.x, pb.x, k),
+        y: lerp(pa.y, pb.y, k),
+        r: lerp(pa.r, pb.r, k),
+        fx: fx / n,
+        fy: fy / n,
+        falling: lerp(pa.falling, pb.falling, k),
+        blush: lerp(pa.blush, pb.blush, k),
+      }
+    }),
+    powerups: b.powerups.map((ub, i) => {
+      const ua = a.powerups[i]
+      return ua && ua.kind === ub.kind && Math.hypot(ua.x - ub.x, ua.y - ub.y) < 1
+        ? { ...ub, age: lerp(ua.age, ub.age, k) }
+        : ub
+    }),
   }
 }

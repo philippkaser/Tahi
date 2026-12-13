@@ -1,155 +1,218 @@
-import { useEffect, useMemo, useState } from 'react'
-import Ambient from './Ambient.jsx'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Waiting, Wordmark } from './ui.jsx'
 import { dareIdeas, afterLine } from '../content/spice.js'
+import { displayName } from '../session.js'
 import { sfx, haptic } from '../game/audio.js'
 
 const DURATIONS = [
-  { label: 'No timer', s: 0 },
-  { label: '30 s', s: 30 },
-  { label: '1 min', s: 60 },
-  { label: '2 min', s: 120 },
-  { label: '5 min', s: 300 },
+  { value: 0, label: 'None' },
+  { value: 30, label: '30s' },
+  { value: 60, label: '1m' },
+  { value: 120, label: '2m' },
+  { value: 300, label: '5m' },
 ]
 
-export default function Dare({ settings, names, commander, performer, onRematch, onMenu }) {
-  const [stage, setStage] = useState('write') // write → sealed → reveal → done
-  const [text, setText] = useState('')
-  const [duration, setDuration] = useState(0)
-  const [passed, setPassed] = useState(0)
-  const [ideaOffset, setIdeaOffset] = useState(0)
-  const ideas = useMemo(() => dareIdeas(settings.heat), [settings.heat])
-  const shown = [0, 1, 2].map((i) => ideas[(ideaOffset + i) % ideas.length])
-  const cmd = names[commander]
-  const perf = names[performer]
-  const cmdColor = settings.colors[commander]
-  const perfColor = settings.colors[performer]
+/**
+ * The dare. On one phone it's passed across the table; online, the commander writes on
+ * their phone and it appears on the performer's.
+ */
+export default function Dare({ state, act, me, prefs }) {
+  const dare = state.dare
+  const online = state.mode === 'online'
+  const names = [displayName(state.players, 0), displayName(state.players, 1)]
+  const colors = state.players.map((p) => p.color)
+  const cmd = names[dare.commander]
+  const perf = names[dare.performer]
+  const role = !online ? 'both' : me === dare.commander ? 'commander' : 'performer'
   const closing = useMemo(() => afterLine(), [])
+  const firstStage = useRef(dare.stage)
 
-  const who = (i) => <b style={{ color: settings.colors[i] }}>{names[i]}</b>
+  // A little ceremony when the dare is revealed on the performer's phone.
+  useEffect(() => {
+    if (dare.stage === 'reveal' && firstStage.current !== 'reveal' && role !== 'commander') {
+      sfx.reveal()
+      if (prefs.vibration) haptic([40, 60, 40])
+    }
+    firstStage.current = dare.stage
+  }, [dare.stage, role, prefs.vibration])
 
-  return (
-    <main className="screen-menu dare-screen" style={{ '--cmd': cmdColor, '--perf': perfColor }}>
-      <Ambient />
-      <div className="menu-column">
-        {stage === 'write' && (
-          <section className="card">
-            <p className="eyebrow">The dare</p>
-            <h2>
-              {who(commander)}, what will {who(performer)} do for you?
-            </h2>
-            {passed > 0 ? (
-              <p className="notice">
-                {perf} passed — and that’s always okay. Pick something else 💋
-              </p>
-            ) : (
-              <p className="muted">
-                {perf}, no peeking 👀 — {cmd} is choosing your fate.
-              </p>
-            )}
+  const name = (i) => <span style={{ color: colors[i] }}>{names[i]}</span>
 
-            <textarea
-              className="dare-input"
-              value={text}
-              maxLength={280}
-              rows={4}
-              placeholder="Type your command…"
-              onChange={(e) => setText(e.target.value)}
-            />
-
-            <div className="ideas">
-              <div className="ideas-head">
-                <span className="field-label">Need inspiration?</span>
-                <button className="btn tiny" onClick={() => setIdeaOffset((o) => o + 3)}>
-                  🎲 More ideas
-                </button>
-              </div>
-              {shown.map((idea) => (
-                <button key={idea} className="idea" onClick={() => setText(idea)}>
-                  {idea}
-                </button>
-              ))}
-            </div>
-
-            <div className="field">
-              <span className="field-label">Timer</span>
-              <div className="segmented wrap">
-                {DURATIONS.map((d) => (
-                  <button key={d.s} className={duration === d.s ? 'on' : ''} onClick={() => setDuration(d.s)}>
-                    {d.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <button className="btn primary big" disabled={!text.trim()} onClick={() => setStage('sealed')}>
-              Seal it 🔒
-            </button>
-          </section>
-        )}
-
-        {stage === 'sealed' && (
-          <section className="card center sealed">
-            <div className="envelope">💌</div>
-            <h2>Sealed.</h2>
-            <p className="muted">
-              Hand the phone to {who(performer)}.
-            </p>
-            <button
-              className="btn primary big pulse"
-              onClick={() => {
-                sfx.reveal()
-                if (settings.vibration) haptic([40, 60, 40])
-                setStage('reveal')
-              }}
-            >
-              {perf}, tap to reveal
-            </button>
-            <button className="btn ghost" onClick={() => setStage('write')}>
+  let body
+  if (dare.stage === 'write') {
+    body =
+      role === 'performer' ? (
+        <div className="stage">
+          <p className="sheet-kicker">The dare</p>
+          <h1 className="title">{cmd} is deciding what you’ll do.</h1>
+          {dare.passes > 0 && <p className="notice">You passed, and that’s fine. They’re picking something else.</p>}
+          <Waiting>Writing</Waiting>
+        </div>
+      ) : (
+        <Write
+          key={dare.passes}
+          heat={state.game.heat}
+          headline={online ? `What will ${perf} do for you?` : `${cmd}, what will ${perf} do for you?`}
+          note={
+            dare.passes > 0
+              ? `${perf} passed, and that’s always fine. Choose something else.`
+              : online
+                ? null
+                : `${perf}, look away while ${cmd} writes.`
+          }
+          onSeal={(text, duration) => act({ type: 'seal', text, duration })}
+        />
+      )
+  } else if (dare.stage === 'sealed') {
+    body =
+      role === 'commander' ? (
+        <div className="stage">
+          <Envelope />
+          <h1 className="title">Sent.</h1>
+          <Waiting>Waiting for {perf} to open it</Waiting>
+          <button className="btn btn-text" onClick={() => act({ type: 'unseal' })}>
+            Take it back and change it
+          </button>
+        </div>
+      ) : (
+        <div className="stage">
+          <Envelope />
+          <h1 className="title">{online ? `${cmd} has a dare for you.` : `Sealed. Hand the phone to ${perf}.`}</h1>
+          <button className="btn btn-primary" onClick={() => act({ type: 'reveal' })}>
+            {online ? 'Open it' : `${perf}, open it`}
+          </button>
+          {!online && (
+            <button className="btn btn-text" onClick={() => act({ type: 'unseal' })}>
               Wait, let me change it
             </button>
-          </section>
-        )}
-
-        {stage === 'reveal' && (
-          <section className="card center reveal">
-            <p className="eyebrow">
-              {who(commander)} commands {who(performer)}
-            </p>
-            <blockquote className="dare-text">“{text.trim()}”</blockquote>
-            {duration > 0 && <DareTimer seconds={duration} vibration={settings.vibration} />}
-            <button className="btn primary big" onClick={() => setStage('done')}>
-              Done 😈
+          )}
+        </div>
+      )
+  } else if (dare.stage === 'reveal') {
+    body = (
+      <div className="stage">
+        <p className="sheet-kicker">
+          {!online ? (
+            <>
+              {name(dare.commander)} commands {name(dare.performer)}
+            </>
+          ) : role === 'commander' ? (
+            <>Your command to {name(dare.performer)}</>
+          ) : (
+            <>{name(dare.commander)}’s command to you</>
+          )}
+        </p>
+        <div className="paper paper-note">
+          <p className="paper-text">{dare.text}</p>
+          <span className="paper-sign">— {cmd}</span>
+        </div>
+        {role === 'commander' ? (
+          <Waiting>{perf} is reading it now</Waiting>
+        ) : (
+          <>
+            {dare.duration > 0 && <DareTimer key={dare.text} seconds={dare.duration} vibration={prefs.vibration} />}
+            <button className="btn btn-primary" onClick={() => act({ type: 'done' })}>
+              Done
             </button>
-            <button
-              className="btn ghost"
-              onClick={() => {
-                setPassed((n) => n + 1)
-                setText('')
-                setStage('write')
-              }}
-            >
-              Pass — ask for something else
+            <button className="btn btn-text" onClick={() => act({ type: 'pass' })}>
+              Pass. Ask for something else
             </button>
-          </section>
-        )}
-
-        {stage === 'done' && (
-          <section className="card center">
-            <div className="envelope">🔥</div>
-            <h2>{closing}</h2>
-            <p className="muted">
-              Think you can turn the tables, {who(performer)}?
-            </p>
-            <button className="btn primary big" onClick={onRematch}>
-              Rematch 🔁
-            </button>
-            <button className="btn ghost" onClick={onMenu}>
-              Change settings
-            </button>
-          </section>
+          </>
         )}
       </div>
+    )
+  } else {
+    body = (
+      <div className="stage">
+        <p className="sheet-kicker">Dare done</p>
+        <h1 className="title">{closing}</h1>
+        <p className="block-text">
+          {online && dare.performer === me
+            ? 'Think you can turn the tables?'
+            : `Think ${perf} can turn the tables?`}
+        </p>
+        <button className="btn btn-primary" onClick={() => act({ type: 'rematch' })}>
+          Rematch
+        </button>
+        <button className="btn btn-secondary" onClick={() => act({ type: 'lobby' })}>
+          Change the rules
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <main className="page page-dare">
+      <nav className="topbar">
+        <span />
+        <Wordmark small />
+      </nav>
+      {body}
     </main>
+  )
+}
+
+function Write({ heat, headline, note, onSeal }) {
+  const [text, setText] = useState('')
+  const [duration, setDuration] = useState(0)
+  const [offset, setOffset] = useState(0)
+  const ideas = useMemo(() => dareIdeas(heat), [heat])
+  const shown = [0, 1, 2].map((i) => ideas[(offset + i) % ideas.length])
+
+  return (
+    <div className="stage stage-write">
+      <p className="sheet-kicker">The dare</p>
+      <h1 className="title">{headline}</h1>
+      {note && <p className="notice">{note}</p>}
+      <textarea
+        className="dare-input"
+        value={text}
+        maxLength={280}
+        rows={4}
+        placeholder="Write your command…"
+        onChange={(e) => setText(e.target.value)}
+      />
+      <div className="ideas">
+        <div className="ideas-head">
+          <span className="field-label">Or take an idea</span>
+          <button className="btn btn-text small" onClick={() => setOffset((o) => o + 3)}>
+            Show others
+          </button>
+        </div>
+        {shown.map((idea) => (
+          <button key={idea} className="idea" onClick={() => setText(idea)}>
+            {idea}
+          </button>
+        ))}
+      </div>
+      <div className="field">
+        <span className="field-label">Timer</span>
+        <div className="options" role="radiogroup" aria-label="Timer">
+          {DURATIONS.map((d) => (
+            <button
+              key={d.value}
+              type="button"
+              role="radio"
+              aria-checked={duration === d.value}
+              onClick={() => setDuration(d.value)}
+            >
+              <span className="options-label">{d.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <button className="btn btn-primary" disabled={!text.trim()} onClick={() => onSeal(text, duration)}>
+        Seal it
+      </button>
+    </div>
+  )
+}
+
+function Envelope() {
+  return (
+    <div className="envelope" aria-hidden="true">
+      <span className="envelope-seal">T</span>
+    </div>
   )
 }
 
@@ -172,34 +235,30 @@ function DareTimer({ seconds, vibration }) {
       }
     }, 200)
     return () => clearInterval(id)
-    // `left` is captured once per start.
+    // `left` is read once per start.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running])
 
-  const pct = 1 - left / seconds
-  const m = Math.floor(Math.ceil(left) / 60)
-  const s = Math.ceil(left) % 60
+  const whole = Math.ceil(left)
   const done = left <= 0
-
   return (
     <div className="timer">
-      <div className="timer-ring" style={{ '--p': pct }}>
-        <span>{done ? 'Time!' : `${m}:${String(s).padStart(2, '0')}`}</span>
+      <div className="timer-face" style={{ '--p': 1 - left / seconds }}>
+        <span>{done ? 'Time' : `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`}</span>
       </div>
-      {!done && (
-        <button className="btn tiny" onClick={() => setRunning((r) => !r)}>
-          {running ? 'Pause' : left < seconds ? 'Resume' : 'Start timer'}
-        </button>
-      )}
-      {done && (
+      {done ? (
         <button
-          className="btn tiny"
+          className="btn btn-text small"
           onClick={() => {
             setLeft(seconds)
             setRunning(false)
           }}
         >
-          Again
+          Reset
+        </button>
+      ) : (
+        <button className="btn btn-text small" onClick={() => setRunning((r) => !r)}>
+          {running ? 'Pause timer' : left < seconds ? 'Resume timer' : 'Start timer'}
         </button>
       )}
     </div>
