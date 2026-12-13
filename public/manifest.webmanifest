@@ -1,0 +1,9 @@
+{
+  "name": "Tahi — a game of push & tease",
+  "short_name": "Tahi",
+  "start_url": "./",
+  "display": "fullscreen",
+  "background_color": "#0d030b",
+  "theme_color": "#0d030b",
+  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
